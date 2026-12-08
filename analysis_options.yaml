@@ -1,0 +1,4 @@
+# Sin reglas de estilo extra: solo los errores y avisos normales de Dart.
+analyzer:
+  errors:
+    deprecated_member_use: ignore

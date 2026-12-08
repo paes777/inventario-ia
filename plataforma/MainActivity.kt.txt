@@ -1,0 +1,114 @@
+// Este archivo lo copia scripts/preparar_android.sh dentro de MainActivity.kt
+// (la línea "package ..." la agrega el script).
+
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
+import android.os.Handler
+import android.os.Looper
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+import java.io.FileOutputStream
+
+class MainActivity : FlutterActivity() {
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "inventario/fotogramas")
+            .setMethodCallHandler { call, result ->
+                if (call.method == "extraer") {
+                    val video = call.argument<String>("video")
+                    val pedidos = call.argument<List<Map<String, Any?>>>("pedidos")
+                    if (video == null || pedidos == null) {
+                        result.error("ARGUMENTOS", "Faltan argumentos", null)
+                        return@setMethodCallHandler
+                    }
+                    Thread {
+                        val salida: List<Boolean>? = try {
+                            extraer(video, pedidos)
+                        } catch (e: Exception) {
+                            null
+                        }
+                        Handler(Looper.getMainLooper()).post {
+                            if (salida == null) {
+                                result.error("ERROR", "No se pudieron extraer las fotos del video", null)
+                            } else {
+                                result.success(salida)
+                            }
+                        }
+                    }.start()
+                } else {
+                    result.notImplemented()
+                }
+            }
+    }
+
+    private fun extraer(video: String, pedidos: List<Map<String, Any?>>): List<Boolean> {
+        val retriever = MediaMetadataRetriever()
+        retriever.setDataSource(video)
+        val resultados = mutableListOf<Boolean>()
+        try {
+            for (pedido in pedidos) {
+                resultados.add(
+                    try {
+                        extraerUno(retriever, pedido)
+                    } catch (e: Exception) {
+                        false
+                    }
+                )
+            }
+        } finally {
+            retriever.release()
+        }
+        return resultados
+    }
+
+    private fun extraerUno(retriever: MediaMetadataRetriever, pedido: Map<String, Any?>): Boolean {
+        val ms = (pedido["ms"] as Number).toLong()
+        val ruta = pedido["salida"] as String
+        val caja = (pedido["caja"] as? List<*>)?.mapNotNull { (it as? Number)?.toDouble() }
+
+        val us = ms * 1000
+        val cuadro: Bitmap = retriever.getFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST)
+            ?: retriever.getFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            ?: retriever.getFrameAtTime()
+            ?: return false
+
+        var imagen = cuadro
+        if (caja != null && caja.size == 4) {
+            val w = cuadro.width.toDouble()
+            val h = cuadro.height.toDouble()
+            val y0 = caja[0] / 1000.0 * h
+            val x0 = caja[1] / 1000.0 * w
+            val y1 = caja[2] / 1000.0 * h
+            val x1 = caja[3] / 1000.0 * w
+            if (x1 > x0 && y1 > y0) {
+                // Margen de 20 % alrededor del objeto.
+                val margenX = (x1 - x0) * 0.2
+                val margenY = (y1 - y0) * 0.2
+                val izq = (x0 - margenX).coerceAtLeast(0.0).toInt()
+                val arriba = (y0 - margenY).coerceAtLeast(0.0).toInt()
+                val der = (x1 + margenX).coerceAtMost(w).toInt()
+                val abajo = (y1 + margenY).coerceAtMost(h).toInt()
+                if (der - izq > 24 && abajo - arriba > 24) {
+                    imagen = Bitmap.createBitmap(cuadro, izq, arriba, der - izq, abajo - arriba)
+                }
+            }
+        }
+
+        val maximo = 640.0
+        val escala = minOf(1.0, maximo / maxOf(imagen.width, imagen.height).toDouble())
+        val reducida = if (escala < 1.0) {
+            Bitmap.createScaledBitmap(
+                imagen,
+                (imagen.width * escala).toInt().coerceAtLeast(1),
+                (imagen.height * escala).toInt().coerceAtLeast(1),
+                true
+            )
+        } else {
+            imagen
+        }
+        FileOutputStream(ruta).use { reducida.compress(Bitmap.CompressFormat.JPEG, 85, it) }
+        return true
+    }
+}
